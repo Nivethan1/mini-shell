@@ -83,8 +83,25 @@ static int apply_redirects(struct command *cmd)
 }
 
 /* Runs in the child after fork: wire up the pipe ends, apply redirects, exec. */
-static void exec_child(struct command *cmd, int in_fd, int out_fd, int unused_fd)
+static void exec_child(struct command *cmd, int in_fd, int out_fd, int unused_fd,
+                       int background, pid_t pgid)
 {
+    /* the shell catches Ctrl-C; commands it runs should be killed by it */
+    signal(SIGINT, SIG_DFL);
+
+    if (background) {
+        /* own process group, so Ctrl-C typed at the terminal doesn't reach it */
+        setpgid(0, pgid);
+        /* a background job shouldn't read from the terminal */
+        if (in_fd == STDIN_FILENO && cmd->infile == NULL) {
+            int devnull = open("/dev/null", O_RDONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                close(devnull);
+            }
+        }
+    }
+
     if (in_fd != STDIN_FILENO) {
         dup2(in_fd, STDIN_FILENO);
         close(in_fd);
@@ -144,7 +161,10 @@ int run_pipeline(struct pipeline *pl)
             break;
         }
         if (pids[i] == 0)
-            exec_child(&pl->cmds[i], in_fd, out_fd, fds[0]);
+            exec_child(&pl->cmds[i], in_fd, out_fd, fds[0], pl->background,
+                       i == 0 ? 0 : pids[0]);
+        if (pl->background)
+            setpgid(pids[i], pids[0]);  /* also set here in case the child hasn't run yet */
 
         /* parent: close the ends it handed to the child, keep the read end
          * for the next command */
@@ -157,12 +177,24 @@ int run_pipeline(struct pipeline *pl)
     if (in_fd != STDIN_FILENO && in_fd >= 0)
         close(in_fd);           /* only happens if the loop stopped early */
 
+    if (pl->background) {
+        if (i > 0)
+            printf("[%d]\n", (int)pids[i - 1]);
+        /* reaped later by reap_background() */
+        return last_status = 0;
+    }
+
     /* wait for every command that started; the pipeline's status is the
      * status of the last command, like bash */
     status = 1;
     for (int j = 0; j < i; j++) {
         int wstatus;
-        if (waitpid(pids[j], &wstatus, 0) < 0) {
+        pid_t r;
+        /* retry if a signal (e.g. Ctrl-C) interrupts the wait */
+        do {
+            r = waitpid(pids[j], &wstatus, 0);
+        } while (r < 0 && errno == EINTR);
+        if (r < 0) {
             perror("waitpid");
             continue;
         }
@@ -171,4 +203,15 @@ int run_pipeline(struct pipeline *pl)
     }
     last_status = status;
     return status;
+}
+
+void reap_background(void)
+{
+    int wstatus;
+    pid_t pid;
+
+    /* WNOHANG: collect any finished jobs without blocking. Foreground
+     * commands have already been waited for, so only background ones show up. */
+    while ((pid = waitpid(-1, &wstatus, WNOHANG)) > 0)
+        printf("[%d] done (exit %d)\n", (int)pid, decode_status(wstatus));
 }
