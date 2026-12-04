@@ -1,6 +1,7 @@
 #include "execute.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,34 +54,121 @@ static int decode_status(int wstatus)
     return 1;
 }
 
+/* Point stdin/stdout at the files named in < and > / >>.
+ * Runs in the child, so it only affects that one command. */
+static int apply_redirects(struct command *cmd)
+{
+    int fd;
+
+    if (cmd->infile) {
+        fd = open(cmd->infile, O_RDONLY);
+        if (fd < 0) {
+            fprintf(stderr, "mini-shell: %s: %s\n", cmd->infile, strerror(errno));
+            return -1;
+        }
+        dup2(fd, STDIN_FILENO);
+        close(fd);
+    }
+    if (cmd->outfile) {
+        int flags = O_WRONLY | O_CREAT | (cmd->append ? O_APPEND : O_TRUNC);
+        fd = open(cmd->outfile, flags, 0644);
+        if (fd < 0) {
+            fprintf(stderr, "mini-shell: %s: %s\n", cmd->outfile, strerror(errno));
+            return -1;
+        }
+        dup2(fd, STDOUT_FILENO);
+        close(fd);
+    }
+    return 0;
+}
+
+/* Runs in the child after fork: wire up the pipe ends, apply redirects, exec. */
+static void exec_child(struct command *cmd, int in_fd, int out_fd, int unused_fd)
+{
+    if (in_fd != STDIN_FILENO) {
+        dup2(in_fd, STDIN_FILENO);
+        close(in_fd);
+    }
+    if (out_fd != STDOUT_FILENO) {
+        dup2(out_fd, STDOUT_FILENO);
+        close(out_fd);
+    }
+    /* the read end of this command's own output pipe belongs to the next
+     * command; if the child kept it open, the pipe would never see EOF */
+    if (unused_fd >= 0)
+        close(unused_fd);
+
+    /* redirects come after the pipe setup so "cmd > file" in the middle of a
+     * pipeline overrides the pipe, the same as in bash */
+    if (apply_redirects(cmd) != 0)
+        _exit(1);
+
+    execvp(cmd->argv[0], cmd->argv);
+    /* only reached if exec failed */
+    fprintf(stderr, "mini-shell: %s: %s\n", cmd->argv[0],
+            errno == ENOENT ? "command not found" : strerror(errno));
+    _exit(errno == ENOENT ? 127 : 126);
+}
+
 int run_pipeline(struct pipeline *pl)
 {
-    struct command *cmd = &pl->cmds[0];
-    int status;
-    pid_t pid;
+    pid_t pids[MAX_CMDS];
+    int in_fd = STDIN_FILENO;   /* where the next command reads from */
+    int status, i;
 
-    if (run_builtin(cmd, &status)) {
+    /* built-ins only run on their own, not as part of a pipeline */
+    if (pl->ncmds == 1 && run_builtin(&pl->cmds[0], &status)) {
         last_status = status;
         return status;
     }
 
-    pid = fork();
-    if (pid < 0) {
-        perror("fork");
-        return last_status = 1;
-    }
-    if (pid == 0) {
-        execvp(cmd->argv[0], cmd->argv);
-        /* only reached if exec failed */
-        fprintf(stderr, "mini-shell: %s: %s\n", cmd->argv[0],
-                errno == ENOENT ? "command not found" : strerror(errno));
-        _exit(errno == ENOENT ? 127 : 126);
-    }
+    for (i = 0; i < pl->ncmds; i++) {
+        int fds[2] = { -1, -1 };
+        int out_fd = STDOUT_FILENO;
 
-    if (waitpid(pid, &status, 0) < 0) {
-        perror("waitpid");
-        return last_status = 1;
+        if (i < pl->ncmds - 1) {
+            if (pipe(fds) < 0) {
+                perror("pipe");
+                break;
+            }
+            out_fd = fds[1];
+        }
+
+        pids[i] = fork();
+        if (pids[i] < 0) {
+            perror("fork");
+            if (fds[0] >= 0) {
+                close(fds[0]);
+                close(fds[1]);
+            }
+            break;
+        }
+        if (pids[i] == 0)
+            exec_child(&pl->cmds[i], in_fd, out_fd, fds[0]);
+
+        /* parent: close the ends it handed to the child, keep the read end
+         * for the next command */
+        if (in_fd != STDIN_FILENO)
+            close(in_fd);
+        if (out_fd != STDOUT_FILENO)
+            close(out_fd);
+        in_fd = fds[0];
     }
-    last_status = decode_status(status);
-    return last_status;
+    if (in_fd != STDIN_FILENO && in_fd >= 0)
+        close(in_fd);           /* only happens if the loop stopped early */
+
+    /* wait for every command that started; the pipeline's status is the
+     * status of the last command, like bash */
+    status = 1;
+    for (int j = 0; j < i; j++) {
+        int wstatus;
+        if (waitpid(pids[j], &wstatus, 0) < 0) {
+            perror("waitpid");
+            continue;
+        }
+        if (j == pl->ncmds - 1)
+            status = decode_status(wstatus);
+    }
+    last_status = status;
+    return status;
 }
