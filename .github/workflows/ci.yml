@@ -29,4 +29,6 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install coreutils && echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - run: make CC=${{ matrix.cc }}
-      - run: make test
+      # GitHub's runner starts jobs with SIGPIPE ignored, and children inherit that, so `yes | head`
+      # would print "Broken pipe" instead of exiting quietly like it does in a terminal. Restore the default.
+      - run: env --default-signal=PIPE make test
