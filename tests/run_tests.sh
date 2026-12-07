@@ -44,12 +44,24 @@ check "quoted special chars"  "a | b > c"     'echo "a | b > c"'
 check "command not found"     "mini-shell: nosuchcmd: command not found" "nosuchcmd"
 
 # built-ins
-# On macOS /tmp is a symlink to /private/tmp. mini-shell's cd doesn't update $PWD, so /bin/pwd inside it
-# prints the physical path; ask for the physical path here too (plain pwd would trust this shell's $PWD).
+# cd is logical by default, like other shells: on macOS /tmp is a symlink to /private/tmp, yet
+# "cd /tmp; pwd" prints /tmp and "cd .." goes back to /. pwd -P shows the physical path.
 TMP_PHYSICAL=$(cd /tmp && /bin/pwd -P)
-check "cd and pwd"            "$TMP_PHYSICAL" $'cd /tmp\n/bin/pwd'
+check "cd and pwd"            "/tmp"          $'cd /tmp\npwd'
+check "pwd -P resolves links" "$TMP_PHYSICAL" $'cd /tmp\npwd -P'
+check "cd .. is logical"      "/"             $'cd /tmp\ncd ..\npwd'
+check "cd relative path"      "/tmp"          $'cd /\ncd tmp\npwd'
+check "cd updates PWD"        "/tmp"          $'cd /tmp\nprintenv PWD'
+check "cd sets OLDPWD"        "/tmp"          $'cd /tmp\ncd /\nprintenv OLDPWD'
+check "cd - goes back"        $'/tmp\n/tmp'   $'cd /tmp\ncd /\ncd -\npwd'
+check "pwd bad option"        "pwd: -x: invalid option" "pwd -x" 0
 check "cd bad dir"            "cd: /nope: No such file or directory" "cd /nope"
-check "cd with no args goes home" "$HOME"     $'cd\n/bin/pwd'
+check "cd bad dir keeps PWD"  $'cd: /nope: No such file or directory\n/tmp' $'cd /tmp\ncd /nope\npwd'
+check "cd with no args goes home" "$HOME"     $'cd\npwd'
+# A redirected pwd runs /bin/pwd, which must still see the shell's directory.
+PWD_OUT="/tmp/mini-shell-pwd-test-$$"
+check "redirected pwd"        "/"             $'cd /\npwd > '"$PWD_OUT"$'\ncat '"$PWD_OUT"
+rm -f "$PWD_OUT"
 check "exit with code"        ""              "exit 7" 7
 check "exit stops the shell"  ""              $'exit\necho never'
 check "exit uses last status" ""              $'false\nexit' 1

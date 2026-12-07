@@ -2,12 +2,18 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 static int should_exit = 0;
 static int exit_code = 0;
@@ -15,6 +21,159 @@ static int last_status = 0;
 
 int shell_should_exit(void) { return should_exit; }
 int shell_exit_code(void) { return exit_code; }
+
+/* Copy src into dst. Returns -1 instead of truncating. */
+static int copy_path(char *dst, size_t size, const char *src)
+{
+    size_t len = strlen(src);
+    if (len + 1 > size)
+        return -1;
+    memcpy(dst, src, len + 1);
+    return 0;
+}
+
+/* Whether path is an absolute path to the current directory. */
+static int is_current_dir(const char *path)
+{
+    struct stat a, b;
+    return path != NULL && path[0] == '/' && stat(path, &a) == 0 &&
+           stat(".", &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+void shell_init_pwd(void)
+{
+    char buf[PATH_MAX];
+    if (!is_current_dir(getenv("PWD")) && getcwd(buf, sizeof(buf)) != NULL)
+        setenv("PWD", buf, 1);
+}
+
+/* Resolve "." and ".." in an absolute path by name, the way cd does by
+ * default (cd -L): from /tmp, where /tmp links to /private/tmp, ".." is "/".
+ * Returns -1 if the result doesn't fit in out. */
+static int resolve_dots(const char *path, char *out, size_t size)
+{
+    size_t len = 0;
+    const char *p = path;
+
+    while (*p != '\0') {
+        const char *end;
+        size_t n;
+
+        while (*p == '/')
+            p++;
+        if (*p == '\0')
+            break;
+        end = strchr(p, '/');
+        if (end == NULL)
+            end = p + strlen(p);
+        n = (size_t)(end - p);
+
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            while (len > 0 && out[len - 1] != '/')
+                len--;
+            if (len > 0)
+                len--;                  /* drop the slash before it too */
+        } else if (!(n == 1 && p[0] == '.')) {
+            if (len + 1 + n + 1 > size)
+                return -1;
+            out[len++] = '/';
+            memcpy(out + len, p, n);
+            len += n;
+        }
+        p = end;
+    }
+    if (len == 0)
+        out[len++] = '/';
+    out[len] = '\0';
+    return 0;
+}
+
+/* cd [dir | -]: changes directory and keeps $PWD and $OLDPWD up to date, so
+ * programs started afterwards (and `cd -`) know where the shell is. */
+static int builtin_cd(struct command *cmd)
+{
+    const char *arg = cmd->argc > 1 ? cmd->argv[1] : getenv("HOME");
+    char old[PATH_MAX], joined[2 * PATH_MAX], target[PATH_MAX];
+    const char *pwd = getenv("PWD");
+    int print_dir = 0, logical = 0;
+
+    if (cmd->argc > 1 && strcmp(arg, "-") == 0) {
+        arg = getenv("OLDPWD");
+        if (arg == NULL) {
+            fprintf(stderr, "cd: OLDPWD not set\n");
+            return 1;
+        }
+        print_dir = 1;                  /* like other shells, cd - says where it went */
+    } else if (arg == NULL) {
+        fprintf(stderr, "cd: HOME not set\n");
+        return 1;
+    }
+
+    /* Where we are now: the logical $PWD if it's still accurate. */
+    if (!(is_current_dir(pwd) && copy_path(old, sizeof(old), pwd) == 0) &&
+        getcwd(old, sizeof(old)) == NULL)
+        old[0] = '\0';
+
+    /* Build an absolute path from the current logical directory, then resolve
+     * . and .. by name. If that isn't possible, use the argument as given. */
+    if (arg[0] == '/') {
+        logical = copy_path(joined, sizeof(joined), arg) == 0;
+    } else if (old[0] == '/' && strlen(old) + 1 + strlen(arg) + 1 <= sizeof(joined)) {
+        strcpy(joined, old);
+        strcat(joined, "/");
+        strcat(joined, arg);
+        logical = 1;
+    }
+    if (logical)
+        logical = resolve_dots(joined, target, sizeof(target)) == 0;
+
+    if (!logical || chdir(target) != 0) {
+        /* e.g. "x/.." where x isn't a directory: fall back to the physical path */
+        if (chdir(arg) != 0) {
+            fprintf(stderr, "cd: %s: %s\n", arg, strerror(errno));
+            return 1;
+        }
+        logical = 0;
+    }
+
+    if (old[0] != '\0')
+        setenv("OLDPWD", old, 1);
+    if (logical)
+        setenv("PWD", target, 1);
+    else if (getcwd(target, sizeof(target)) != NULL)
+        setenv("PWD", target, 1);
+    else
+        unsetenv("PWD");
+
+    if (print_dir) {
+        printf("%s\n", getenv("PWD") != NULL ? getenv("PWD") : arg);
+        fflush(stdout);
+    }
+    return 0;
+}
+
+/* pwd [-L | -P]: the logical directory by default, -P resolves symlinks. */
+static int builtin_pwd(struct command *cmd)
+{
+    const char *pwd = getenv("PWD");
+    char buf[PATH_MAX];
+    int physical = cmd->argc > 1 && strcmp(cmd->argv[1], "-P") == 0;
+
+    if (cmd->argc > 1 && !physical && strcmp(cmd->argv[1], "-L") != 0) {
+        fprintf(stderr, "pwd: %s: invalid option\n", cmd->argv[1]);
+        return 2;
+    }
+    if (!physical && is_current_dir(pwd)) {
+        printf("%s\n", pwd);
+    } else if (getcwd(buf, sizeof(buf)) != NULL) {
+        printf("%s\n", buf);
+    } else {
+        fprintf(stderr, "pwd: %s\n", strerror(errno));
+        return 1;
+    }
+    fflush(stdout);
+    return 0;
+}
 
 /* Built-ins have to run inside the shell process itself: a cd in a child
  * process would only change the child's directory. */
@@ -29,16 +188,13 @@ static int run_builtin(struct command *cmd, int *status)
         return 1;
     }
     if (strcmp(name, "cd") == 0) {
-        const char *dir = cmd->argc > 1 ? cmd->argv[1] : getenv("HOME");
-        if (dir == NULL) {
-            fprintf(stderr, "cd: HOME not set\n");
-            *status = 1;
-        } else if (chdir(dir) != 0) {
-            fprintf(stderr, "cd: %s: %s\n", dir, strerror(errno));
-            *status = 1;
-        } else {
-            *status = 0;
-        }
+        *status = builtin_cd(cmd);
+        return 1;
+    }
+    /* Built-ins don't handle < and >, so a redirected pwd runs /bin/pwd
+     * instead (it reads the same $PWD). */
+    if (strcmp(name, "pwd") == 0 && cmd->infile == NULL && cmd->outfile == NULL) {
+        *status = builtin_pwd(cmd);
         return 1;
     }
     return 0;

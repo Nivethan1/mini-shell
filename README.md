@@ -24,7 +24,8 @@ mini-shell> cd ..
 - Pipes with any number of stages: `a | b | c`
 - Redirection: `<`, `>`, `>>`, including inside pipelines
 - Background jobs with `&`; finished jobs are reported before the next prompt
-- Built-ins: `cd` (no argument goes to `$HOME`) and `exit [code]`
+- Built-ins: `cd [dir | -]` (no argument goes to `$HOME`, `cd -` goes back; keeps `$PWD` and `$OLDPWD` up to date and
+  resolves `..` by name like other shells), `pwd [-L | -P]` and `exit [code]`
 - Ctrl-C kills the running command, not the shell; Ctrl-D exits
 - Clear messages for syntax errors (`ls |`, `echo >`, unclosed quotes)
 
@@ -79,7 +80,7 @@ open at exit, which means no pipe ends were left open.
 
 - No variables (`$HOME`, `$?`), globbing (`*.txt`), `&&`/`||`, or `;`
 - No job control commands (`jobs`, `fg`, `bg`) and no Ctrl-Z
-- Built-ins can't be used inside a pipeline
+- Built-ins can't be used inside a pipeline, and ignore `<`/`>` (a redirected `pwd` runs `/bin/pwd` instead)
 - Lines are limited to 1023 characters, 64 arguments and 16 piped commands
 
 ## Licence
