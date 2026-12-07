@@ -81,3 +81,7 @@ open at exit, which means no pipe ends were left open.
 - No job control commands (`jobs`, `fg`, `bg`) and no Ctrl-Z
 - Built-ins can't be used inside a pipeline
 - Lines are limited to 1023 characters, 64 arguments and 16 piped commands
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
