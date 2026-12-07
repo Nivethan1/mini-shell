@@ -44,7 +44,9 @@ check "quoted special chars"  "a | b > c"     'echo "a | b > c"'
 check "command not found"     "mini-shell: nosuchcmd: command not found" "nosuchcmd"
 
 # built-ins
-check "cd and pwd"            "/tmp"          $'cd /tmp\n/bin/pwd'
+# /bin/pwd prints the physical path, and on macOS /tmp is a symlink to /private/tmp.
+TMP_PHYSICAL=$(cd /tmp && /bin/pwd)
+check "cd and pwd"            "$TMP_PHYSICAL" $'cd /tmp\n/bin/pwd'
 check "cd bad dir"            "cd: /nope: No such file or directory" "cd /nope"
 check "cd with no args goes home" "$HOME"     $'cd\n/bin/pwd'
 check "exit with code"        ""              "exit 7" 7

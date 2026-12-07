@@ -18,8 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux only for now: on macOS /tmp is a symlink to /private/tmp, which the "cd and pwd" test doesn't account for.
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
         cc: [gcc, clang]
     runs-on: ${{ matrix.os }}
     steps:
