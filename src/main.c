@@ -35,6 +35,8 @@ int main(void)
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
 
+    shell_init_pwd();
+
     for (;;) {
         reap_background();
 
