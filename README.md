@@ -1,5 +1,7 @@
 # mini-shell
 
+[![CI](https://github.com/Nivethan1/mini-shell/actions/workflows/ci.yml/badge.svg)](https://github.com/Nivethan1/mini-shell/actions/workflows/ci.yml)
+
 A small Unix shell written in C. It runs programs, connects them with pipes,
 redirects input and output to files, runs jobs in the background, and handles
 Ctrl-C without dying.
@@ -71,17 +73,26 @@ Things that took some thought:
 ## Testing
 
 `tests/run_tests.sh` pipes commands into the shell and compares the output
-(35 cases: quoting, built-ins, redirects, pipes, background jobs and syntax
-errors). I also checked it with Valgrind (`--leak-check=full --track-fds=yes`):
+(44 cases: quoting, built-ins, redirects, pipes, background jobs and syntax
+errors). CI builds with gcc and clang (`-Wall -Wextra -Werror`) and runs them on
+Linux and macOS for every push. I also checked it with Valgrind by hand (`--leak-check=full --track-fds=yes`):
 no memory errors, nothing leaked, and only the three standard file descriptors
 open at exit, which means no pipe ends were left open.
 
 ## Limitations
 
-- No variables (`$HOME`, `$?`), globbing (`*.txt`), `&&`/`||`, or `;`
-- No job control commands (`jobs`, `fg`, `bg`) and no Ctrl-Z
+- No variables (`$HOME`, `$?`), globbing (`*.txt`), `~`, backslash escapes, here-documents, `&&`/`||`, or `;`
+- Only stdout and stdin can be redirected: `2>` is not supported (`cmd 2> f` passes `2` as an argument)
+- No job control commands (`jobs`, `fg`, `bg`), no Ctrl-Z, and no SIGCHLD handler (finished background jobs are
+  reported at the next prompt)
+- `exit` with a non-numeric argument exits with status 0
 - Built-ins can't be used inside a pipeline, and ignore `<`/`>` (a redirected `pwd` runs `/bin/pwd` instead)
 - Lines are limited to 1023 characters, 64 arguments and 16 piped commands
+
+## Status
+
+A learning project, finished in scope and maintained: bug reports and small fixes are welcome. It is not meant to replace
+bash or zsh.
 
 ## Licence
 
